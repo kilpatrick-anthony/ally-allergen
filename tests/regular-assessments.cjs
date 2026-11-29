@@ -2,11 +2,20 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs'), path = require('node:path'), ts = require('typescript')
 
-function setup({ source = {}, authenticated = true, existingMenuActive = false, role = 'staff', duplicateSheets = [], copyError = null } = {}) {
+function setup({ source = {}, authenticated = true, existingMenuActive = false, role = 'staff', duplicateSheets = [], copyError = null, savedVariant = null } = {}) {
   const writes = [], audit = [], cache = new Map()
   const complete = Object.fromEntries(['cereals_gluten','crustaceans','eggs','fish','peanuts','soybeans','milk','nuts','celery','mustard','sesame','sulphites','lupin','molluscs'].map(key => [key, 'none']))
   const ingredient = { id: 'ingredient', name: 'Ingredient', business_id: 'business', status: 'active', allergen_warnings: complete, supplier_profiles: {}, certifications: [], ...source }
-  const db = { from(table) {
+  const db = { async rpc(name, args) {
+    if (name === 'assess_ingredient_supplier_variant') {
+      writes.push({ table: 'ingredient_supplier_variants', mutation: 'assess', payload: args })
+      return { data: '2026-11-29T17:30:00+00:00' }
+    }
+    const { p_ingredient } = args
+    assert.equal(name, 'save_ingredient_with_supplier_variants')
+    writes.push({ table: 'ingredients', mutation: 'update', payload: p_ingredient })
+    return { data: { ...ingredient, ...p_ingredient } }
+  }, from(table) {
     let payload, mutation
     const query = {
       or() { return query }, select() { return query }, eq() { return query }, in() { return query }, order() { return query },
@@ -23,6 +32,7 @@ function setup({ source = {}, authenticated = true, existingMenuActive = false, 
       }
       const rows = table === 'user_businesses' ? [{ business_id: 'business', role }]
         : table === 'ingredients' ? [ingredient]
+        : table === 'ingredient_supplier_variants' && savedVariant ? [savedVariant]
         : table === 'datasheets' ? duplicateSheets
         : table === 'suppliers' ? [{ id: 'supplier' }]
         : table === 'menu_items' ? [{ id: 'item', name: 'Menu', is_active: existingMenuActive }]
@@ -184,4 +194,28 @@ for (const entity of ['ingredient','menu']) for (const method of ['POST','PUT'])
  assert.equal(saved.category,'Drinks');assert.equal(saved.subcategory,'Milks')
  const invalid=setup();const rejected=await invalid.save(entity,method,{...body,category:'',subcategory:'Milks'})
  assert.equal(rejected.status,400);assert.equal(invalid.writes.length,0)
+})
+
+test('supplier assessment endpoint requires an authorized explicit review of complete saved answers', async () => {
+  const id = '00000000-0000-4000-8000-000000000010'
+  const variantId = '00000000-0000-4000-8000-000000000011'
+  const revision = '2026-11-29T17:00:00+00:00'
+  const complete = setup().complete
+  for (const [options, overrides, status] of [
+    [{ authenticated: false }, {}, 401],
+    [{ role: 'staff' }, {}, 403],
+    [{ role: 'manager' }, { confirmed: false }, 400],
+    [{ role: 'manager', savedVariant: null }, {}, 404],
+    [{ role: 'manager' }, { revision: '2026-11-29T16:00:00+00:00' }, 409],
+    [{ role: 'manager', savedVariant: { updated_at: revision, allergen_warnings: { ...complete, nuts_levels: { almonds: 'contains' } } } }, {}, 409],
+    [{ role: 'manager' }, {}, 200],
+  ]) {
+    const s = setup({ savedVariant: { updated_at: revision, allergen_warnings: complete }, ...options })
+    const route = s.load('app/api/ingredients/[id]/supplier-assessment/route.ts')
+    const response = await route.POST({
+      json: async () => ({ variantId, revision, confirmed: true, ...overrides }),
+    }, { params: Promise.resolve({ id }) })
+    assert.equal(response.status, status)
+    assert.equal(s.writes.length, status === 200 ? 1 : 0)
+  }
 })

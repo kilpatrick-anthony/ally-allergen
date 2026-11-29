@@ -33,14 +33,17 @@ import { useContentPermissions } from '@/lib/hooks/useContentPermissions'
 import {
   deriveEffectiveIngredientSafety,
   type SupplierProfileMap,
+  type SupplierSafetyProfile,
 } from '@/lib/ingredient-supplier-profiles'
-import { isIngredientAssessmentComplete } from '@/lib/allergen-assessment'
+import { isAllergenAssessmentComplete, isIngredientAssessmentComplete } from '@/lib/allergen-assessment'
 import { CategoryFields } from '@/components/admin/CategoryFields'
 import { useTranslation } from '@/lib/hooks/useTranslation'
+import { supplierAssessmentTranslations } from '@/lib/supplier-assessment-translations'
 
 export default function EditIngredientPage() {
   const { showNotification } = useNotification()
   const { t, language } = useTranslation()
+  const assessmentCopy = supplierAssessmentTranslations[language]
   const { canDeleteContent } = useContentPermissions()
   const router = useRouter()
   const { returnTo } = useListReturnPath('/admin/ingredients')
@@ -77,6 +80,41 @@ export default function EditIngredientPage() {
 
   // Per-supplier profiles: each supplier can have their own allergen warnings + certifications
   const [supplierProfiles, setSupplierProfiles] = useState<SupplierProfileMap>({})
+  const [savedSupplierProfiles, setSavedSupplierProfiles] = useState<SupplierProfileMap>({})
+  const [assessing, setAssessing] = useState(false)
+
+  const assessSupplier = async (key: string, profile: SupplierSafetyProfile) => {
+    if (saveLock.current || !profile.variant_id || !profile.updated_at) return
+    if (!window.confirm(assessmentCopy.confirm)) return
+    saveLock.current = true
+    setAssessing(true)
+    try {
+      const response = await fetch(`/api/ingredients/${ingredientId}/supplier-assessment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ variantId: profile.variant_id, revision: profile.updated_at, confirmed: true }),
+      })
+      const result = await parseJsonSafely(response)
+      if (!response.ok) throw new Error(result.error || assessmentCopy.failed)
+      const assessed: SupplierSafetyProfile = {
+        ...profile,
+        assessment_status: 'assessed',
+        last_reviewed_at: result.reviewedAt,
+        updated_at: result.reviewedAt,
+      }
+      setSavedSupplierProfiles(current => ({ ...current, [key]: assessed }))
+      setSupplierProfiles(current => {
+        if (!current[key] || JSON.stringify(current[key]) !== JSON.stringify(profile)) return current
+        return { ...current, [key]: assessed }
+      })
+      showNotification(assessmentCopy.saved, 'success')
+    } catch (error) {
+      showNotification(error instanceof Error ? error.message : assessmentCopy.failed, 'error')
+    } finally {
+      saveLock.current = false
+      setAssessing(false)
+    }
+  }
 
   const parseJsonSafely = async (response: Response) => {
     const contentType = response.headers.get('content-type') || ''
@@ -179,6 +217,7 @@ export default function EditIngredientPage() {
           certifications: data.ingredient.certifications || []
         })
         setSupplierProfiles(data.ingredient.supplier_profiles || {})
+        setSavedSupplierProfiles(data.ingredient.supplier_profiles || {})
 
         // Fetch existing datasheets
         const datasheetsResponse = await fetch(`/api/datasheets?ingredient_id=${ingredientId}`)
@@ -217,7 +256,10 @@ export default function EditIngredientPage() {
     }
   }
 
-  const { confirmLeave, markSaved } = useUnsavedChanges({ ingredient, supplierProfiles, datasheets: datasheetsTouched ? changedAttachments(datasheets, existingDatasheets) : null, customCertInput }, !loading)
+  const editableSupplierProfiles = Object.fromEntries(Object.entries(supplierProfiles).map(
+    ([key, { assessment_status, last_reviewed_at, updated_at, ...editable }]) => [key, editable]
+  ))
+  const { confirmLeave, markSaved } = useUnsavedChanges({ ingredient, supplierProfiles: editableSupplierProfiles, datasheets: datasheetsTouched ? changedAttachments(datasheets, existingDatasheets) : null, customCertInput }, !loading)
 
   const { issues, reportIssues, fieldProps } = useRegularFormValidation({ ingredient, supplierProfiles })
 
@@ -393,6 +435,31 @@ export default function EditIngredientPage() {
               fallbackCertifications={ingredient.certifications}
               certificationOptions={certificationOptions}
               onChange={handleSupplierVariantsChange}
+              renderAssessment={(key, profile) => {
+                const complete = isAllergenAssessmentComplete(profile.allergen_warnings)
+                const saved = !!profile.updated_at && JSON.stringify(savedSupplierProfiles[key]) === JSON.stringify(profile) && !datasheetsTouched
+                const assessed = profile.assessment_status === 'assessed'
+                return (
+                  <div className="space-y-2 border-t border-gray-200 pt-4 text-sm dark:border-gray-700">
+                    <p className="font-medium">
+                      {assessed ? assessmentCopy.assessed : assessmentCopy.pending}
+                      {assessed && profile.last_reviewed_at && (
+                        <> · {new Date(profile.last_reviewed_at).toLocaleDateString(language)}</>
+                      )}
+                    </p>
+                    {canDeleteContent && (
+                      <>
+                        {!complete && <p>{assessmentCopy.complete}</p>}
+                        {complete && !saved && <p>{assessmentCopy.saveFirst}</p>}
+                        <Button type="button" variant="secondary" disabled={!complete || !saved || saving || assessing}
+                          onClick={() => void assessSupplier(key, profile)}>
+                          {assessed ? assessmentCopy.reassess : assessmentCopy.mark}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                )
+              }}
             />
           </div>
           </Card>

@@ -14,10 +14,7 @@ import {
   profilesFromVariantRows,
   type SupplierProfileMap,
 } from '@/lib/ingredient-supplier-profiles'
-import {
-  ensureSupplierRecords,
-  syncIngredientSupplierVariants,
-} from '@/lib/server/ingredient-supplier-variants'
+import { ensureSupplierRecords } from '@/lib/server/ingredient-supplier-variants'
 
 export async function GET(
   request: NextRequest,
@@ -70,7 +67,7 @@ export async function GET(
 
     const { data: variants, error: variantsError } = await supabase
       .from('ingredient_supplier_variants')
-      .select('id, supplier_id, brand, allergen_warnings, certifications, assessment_status, notes, last_reviewed_at, supplier:suppliers(id, name)')
+      .select('id, supplier_id, brand, allergen_warnings, certifications, assessment_status, notes, last_reviewed_at, updated_at, supplier:suppliers(id, name)')
       .eq('business_id', userBusiness.business_id)
       .eq('ingredient_id', id)
 
@@ -189,53 +186,22 @@ export async function PUT(
       suppliers: normalizedSuppliers,
       certifications: effectiveCertifications,
       supplier_profiles: completeProfiles,
-      preferred_review_months: preferred_review_months || 12,
-      updated_at: new Date().toISOString()
+      preferred_review_months: preferred_review_months || 12
     }
 
-    const { data: ingredient, error } = await supabase
-      .from('ingredients')
-      .update(updatePayload)
-      .eq('id', id)
-      .eq('business_id', userBusiness.business_id)
-      .select()
-      .single()
-
+    const { data: ingredient, error } = await supabase.rpc('save_ingredient_with_supplier_variants', {
+      p_business_id: userBusiness.business_id,
+      p_ingredient_id: id,
+      p_actor_id: userId,
+      p_expected_updated_at: previousIngredient.updated_at,
+      p_ingredient: updatePayload,
+    })
     if (error) {
+      if (error.code === '40001') {
+        return NextResponse.json({ error: 'This ingredient changed. Reload it and review your edits before saving again.' }, { status: 409 })
+      }
       console.error('Error updating ingredient:', error)
       return NextResponse.json({ error: 'Failed to update ingredient' }, { status: 500 })
-    }
-
-    try {
-      await syncIngredientSupplierVariants(
-        supabase,
-        userBusiness.business_id,
-        id,
-        supplierRecords,
-        completeProfiles,
-        userId
-      )
-    } catch (variantError) {
-      if (previousIngredient) {
-        await supabase
-          .from('ingredients')
-          .update({
-            status: previousIngredient.status,
-            name: previousIngredient.name,
-            description: previousIngredient.description,
-            category: previousIngredient.category,
-            subcategory: previousIngredient.subcategory,
-            allergen_warnings: previousIngredient.allergen_warnings,
-            suppliers: previousIngredient.suppliers,
-            certifications: previousIngredient.certifications,
-            supplier_profiles: previousIngredient.supplier_profiles,
-            preferred_review_months: previousIngredient.preferred_review_months,
-            updated_at: previousIngredient.updated_at,
-          })
-          .eq('id', id)
-          .eq('business_id', userBusiness.business_id)
-      }
-      throw variantError
     }
 
     await recordAuditLog(supabase, {
