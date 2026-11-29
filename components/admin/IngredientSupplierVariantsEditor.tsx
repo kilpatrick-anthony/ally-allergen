@@ -38,6 +38,7 @@ interface IngredientSupplierVariantsEditorProps {
   fallbackAllergens: AllergenWarnings
   fallbackCertifications: string[]
   certificationOptions: CertificationOption[]
+  renderAssessment?: (key: string, profile: SupplierSafetyProfile) => React.ReactNode
   onChange: (suppliers: string[], profiles: SupplierProfileMap) => void
 }
 
@@ -49,6 +50,7 @@ export default function IngredientSupplierVariantsEditor({
   fallbackAllergens,
   fallbackCertifications,
   certificationOptions,
+  renderAssessment,
   onChange,
 }: IngredientSupplierVariantsEditorProps) {
   const { t } = useTranslation()
@@ -252,7 +254,11 @@ export default function IngredientSupplierVariantsEditor({
                         id={`supplier-brand-${profileKey}`}
                         type="text"
                         value={profile?.brand || ''}
-                        onChange={(event) => updateProfile(profileKey, { brand: event.target.value })}
+                        onChange={(event) => updateProfile(profileKey, {
+                          brand: event.target.value,
+                          assessment_status: 'needs_review',
+                          last_reviewed_at: null,
+                        })}
                         maxLength={200}
                         placeholder={t('ingredientsPortal.variantBrandPlaceholder')}
                         className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-transparent focus:ring-2 focus:ring-[#42b8ac] dark:border-gray-600 dark:bg-gray-800 dark:text-white"
@@ -317,9 +323,7 @@ export default function IngredientSupplierVariantsEditor({
                       />
                     </div>
 
-                    <div className="flex justify-end">
-
-                    </div>
+                    {renderAssessment?.(profileKey, profile)}
                   </div>
                 )}
               </section>

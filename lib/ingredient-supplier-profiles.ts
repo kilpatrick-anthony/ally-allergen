@@ -13,6 +13,7 @@ export type SupplierSafetyProfile = {
   assessment_status?: SupplierAssessmentStatus
   notes?: string
   last_reviewed_at?: string | null
+  updated_at?: string
 }
 
 export type SupplierProfileMap = Record<string, SupplierSafetyProfile>
@@ -116,6 +117,7 @@ export function profilesFromVariantRows(rows: any[]): SupplierProfileMap {
         assessment_status: row.assessment_status === 'assessed' ? 'assessed' : 'needs_review',
         notes: row.notes || '',
         last_reviewed_at: row.last_reviewed_at || null,
+        updated_at: row.updated_at,
       } satisfies SupplierSafetyProfile]]
     })
   )

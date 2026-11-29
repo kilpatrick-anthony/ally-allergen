@@ -164,6 +164,10 @@ export async function POST(request: NextRequest) {
       allergen_warnings || {},
       Array.isArray(certifications) ? certifications : []
     )
+    for (const profile of Object.values(completeProfiles)) {
+      profile.assessment_status = 'needs_review'
+      profile.last_reviewed_at = null
+    }
     const derivedSafety = deriveEffectiveIngredientSafety(completeProfiles)
     const effectiveAllergens = derivedSafety?.allergen_warnings || allergen_warnings || {}
     const effectiveCertifications = derivedSafety?.certifications || certifications || []
